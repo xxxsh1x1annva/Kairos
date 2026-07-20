@@ -1,0 +1,33 @@
+version: '3.4'
+
+services:
+  adkg:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    cap_add:
+      - NET_ADMIN
+    volumes:
+      - ./progs:/usr/src/adkg/progs
+      - ./benchmark:/usr/src/adkg/benchmark
+      - ./.benchmarks:/usr/src/adkg/.benchmarks
+      - ./aws:/usr/src/adkg/aws
+      - ./conf:/usr/src/adkg/conf
+      - ./logs:/usr/src/adkg/logs
+      - ./docs:/usr/src/adkg/docs
+      - ./adkg:/usr/src/adkg/adkg
+      - ./scripts:/usr/src/adkg/scripts
+      - ./tests:/usr/src/adkg/tests
+      - ./.coveragerc:/usr/src/adkg/.coveragerc
+      - ./.flake8:/usr/src/adkg/.flake8
+      - ./Makefile:/usr/src/adkg/Makefile
+      - ./pytest.ini:/usr/src/adkg/pytest.ini
+      - ./setup.py:/usr/src/adkg/setup.py
+      - ./pairing/pypairing/__init__.py:/usr/src/adkg/pairing/pypairing/__init__.py
+      - ./pairing/src:/usr/src/adkg/pairing/src
+      - ./pairing/benches:/usr/src/adkg/pairing/benches
+      - ./pairing/Cargo.toml:/usr/src/adkg/pairing/Cargo.toml
+      - ./pairing/setup.py:/usr/src/adkg/pairing/setup.py
+      - ./:/usr/src/adkg/
+      - /usr/src/adkg/adkg/ntl  # Directory _not_ mounted from host
+    command: pytest -v --cov=adkg

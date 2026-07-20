@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+#!/bin/bash
+
+# the number of AWS servers to remove
+N=10
+
+# the number of nodes on each server
+node=1
+
+# public IPs --- This is the public IPs of AWS servers
+pubIPsVar=(
+)
+
+
+# SSH 密钥
+PEM=""
+# 远程项目路径（docker-compose.yml 所在目录）
+REMOTE_APP_DIR="/home/ec2-user/Kairos-ADKG"
+# 容器内项目路径（需与 docker-compose.yml 的挂载一致）
+CONTAINER_WORKDIR="/usr/src/adkg"
+SERVICE="adkg"
+# ========= 配置结束 =========
+
+
+# ========= 参数 =========
+# 参数：<module.py> <num_nodes> <batch_size> <acss_type> <fault_flag> [node_group]
+# 例： scripts/acss/GoSSamer_acss-tutorial.py 4 4 GoSSamer-ACSS 0
+if [ $# -lt 5 ]; then
+  echo "usage: $0 <module> <num_nodes> <batch_size> <acss_type> <fault_flag> [node_group]"
+  echo "example: $0 scripts/acss/GoSSamer_acss-tutorial.py 4 4 GoSSamer-ACSS 0"
+  exit 1
+fi
+
+FILE_PATH="$1"
+NUM_NODES="$2"
+BATCH_SIZE="$3"
+ACSS_TYPE="$4"
+FAULT_FLAG="$5"
+
+CMD="python3 ${FILE_PATH}"
+LOG_DIR_NAME="${ACSS_TYPE}-${NUM_NODES}-${BATCH_SIZE}-${FAULT_FLAG}"
+echo ">>> Command to be executed (in container): ${CMD}"
+
+# 对齐启动时间（加 60 秒，必须为整数）
+start_time=$(date -u +%s)
+start_time=$((start_time + 30))
+
+# 保存并行 SSH 的 PID
+pids=()
+
+i=0
+while [ $i -le $((2*N+1)) ]; do
+  host="${pubIPsVar[i]}"
+  id="$i"  # 用第 i 台的索引作为 ID
+  echo ">>> Dispatch to $host (id=$id)"
+
+  ssh -o "StrictHostKeyChecking no" -i "$PEM" ec2-user@"$host" bash -s -- <<EOF &
+set -euo pipefail
+cd "$REMOTE_APP_DIR"
+
+sudo mkdir -p "$REMOTE_APP_DIR/logs/$LOG_DIR_NAME"
+
+
+# docker rm -f adkg-job >/dev/null 2>&1 || true
+
+docker compose run -p 9233:9233 -d --name adkg-job --entrypoint bash adkg -lc '
+      set -e
+      cd /usr/src/adkg
+      mkdir -p logs/${LOG_DIR_NAME}
+      exec /opt/venv/bin/python3 ${FILE_PATH} \
+        -b ${BATCH_SIZE} -fault ${FAULT_FLAG} -d -f conf/dpss_ht_${NUM_NODES}/local.${id}.json -time ${start_time} \
+        > logs/${LOG_DIR_NAME}/node-${id}.log 2>&1
+    '
+
+# 等待该容器自然结束，并把退出码传回本地
+code=\$(docker wait adkg-job)
+echo "[$host] adkg-job finished with code \$code"
+exit "\$code"
+EOF
+
+  pids+=($!)
+  i=$((i+1))
+done
+
+# 并行等待所有主机的任务完成
+fail=0
+for pid in "${pids[@]}"; do
+  if ! wait "$pid"; then
+    fail=1
+  fi
+done
+
+if [ $fail -ne 0 ]; then
+  echo "One or more jobs failed. Check logs under $REMOTE_APP_DIR/logs/$LOG_DIR_NAME/ or inside container at $CONTAINER_WORKDIR/logs/$LOG_DIR_NAME/"
+  exit 1
+fi
+
+echo "All tasks finished. Tail logs under $REMOTE_APP_DIR/logs/$LOG_DIR_NAME/ or inside container at $CONTAINER_WORKDIR/logs/$LOG_DIR_NAME/"
+
+# docker compose run --rm adkg bash -lc "nohup python3 scripts/acss/GoSSamer_acss-tutorial.py -b 4 -fault 0 -d -f conf/acss_4/local.2.json -time 0 >> logs/GoSSamer-ACSS-4-4-0/logs-2.log 2>&1 &"
+# docker cp adkg-job:/usr/src/adkg/logs/GoSSamer-ACSS-4-4-0/node-1-2.log .
+#exec /opt/venv/bin/python

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# the number of AWS servers to remove
+N=10
+
+# the number of nodes on each server
+node=1
+
+# public IPs --- This is the public IPs of AWS servers
+pubIPsVar=(
+)
+
+
+# SSH 密钥
+PEM=""
+
+# 保存并行 SSH 的 PID
+pids=()
+
+i=0
+while [ $i -le $((2*N+1)) ]; do
+  host="${pubIPsVar[i]}"
+  echo ">>> Dispatch to $host"
+
+  ssh -o StrictHostKeyChecking=no -o ConnectTimeout=8 -i "$PEM" ec2-user@"$host" bash -s -- <<'EOF' &
+set -euo pipefail
+
+REPO_DIR=/home/ec2-user/Kairos-ADKG
+
+cd "$REPO_DIR"
+echo "[remote] Fix permissions and force sync in: $REPO_DIR"
+
+# 1) 修复权限（解决 Permission denied）
+sudo chown -R ec2-user:ec2-user "$REPO_DIR" || true
+sudo chmod -R u+rwX "$REPO_DIR" || true
+
+# 2) 尽量清理容易残留且由 root 写入的临时文件（可选）
+rm -rf "$REPO_DIR"/__pycache__ 2>/dev/null || true
+rm -rf "$REPO_DIR"/*/__pycache__ 2>/dev/null || true
+rm -rf "$REPO_DIR"/debug.log 2>/dev/null || true
+rm -rf "$REPO_DIR"/logs 2>/dev/null || true
+
+# 避免 Git 安全目录限制
+git config --global --add safe.directory "$REPO_DIR" || true
+
+# 3) 拉取 & 强制对齐到远端分支，并丢弃所有本地改动与未跟踪文件
+git fetch --all --prune --tags
+
+if git rev-parse --verify origin/main >/dev/null 2>&1; then
+  TARGET=origin/main
+elif git rev-parse --verify origin/master >/dev/null 2>&1; then
+  TARGET=origin/master
+else
+  HEAD_REF=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  if [ -n "$HEAD_REF" ]; then
+    TARGET="origin/${HEAD_REF#origin/}"
+  else
+    TARGET=$(git for-each-ref --format='%(refname:short)' refs/remotes/origin | head -n1 || true)
+  fi
+fi
+
+if [ -z "$TARGET" ]; then
+  echo "[remote] ERROR: cannot determine remote target branch."
+  exit 1
+fi
+
+# 再次确保权限（避免 reset/clean 中被权限卡住）
+sudo chown -R ec2-user:ec2-user "$REPO_DIR" || true
+sudo chmod -R u+rwX "$REPO_DIR" || true
+
+git reset --hard "$TARGET"
+git clean -ffdx
+
+echo "[remote] Synced to: $TARGET"
+
+# 4) 清理 adkg-job 容器（如存在）
+if docker ps -a --format '{{.Names}}' | grep -qx adkg-job; then
+  docker rm -f adkg-job >/dev/null 2>&1 || true
+  echo "[remote] removed container: adkg-job"
+fi
+EOF
+
+  pids+=($!)
+  i=$((i+1))
+done
+
+# 并行等待所有主机的任务完成
+fail=0
+for pid in "${pids[@]}"; do
+  if ! wait "$pid"; then
+    fail=1
+  fi
+done
+
+if [ $fail -ne 0 ]; then
+  echo "Some hosts failed. Check the logs above."
+  exit 1
+fi
+
+echo "All tasks finished."

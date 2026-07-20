@@ -1,0 +1,105 @@
+#!/bin/sh
+# 并行多机执行，记录每台机器成功/失败，并汇总显示
+
+# the number of AWS servers to remove
+N=64
+
+# the number of nodes on each server
+node=1
+
+# public IPs --- This is the public IPs of AWS servers
+pubIPsVar=(
+)
+
+
+set -eu
+(set -o pipefail) 2>/dev/null && set -o pipefail
+
+PEM=""
+
+
+TMPDIR="$(mktemp -d)"
+LOGDIR="$TMPDIR/logs"
+mkdir -p "$LOGDIR"
+pids=""
+total=0
+
+
+i=0
+while [ $i -le $((N-1)) ]; do
+  host="${pubIPsVar[i]}"
+  i=$((i+1))
+  [ -n "$host" ] || continue
+  total=$((total+1))
+  echo ">>> Dispatch to $host"
+
+  (
+    # 执行远端脚本，把 stdout/stderr 各自保存
+    if ssh \
+      -o StrictHostKeyChecking=no \
+      -o BatchMode=yes \
+      -o ConnectTimeout=12 \
+      -o ConnectionAttempts=2 \
+      -o ServerAliveInterval=5 \
+      -o ServerAliveCountMax=3 \
+      -o LogLevel=ERROR \
+      -i "$PEM" "ec2-user@$host" bash -s -- "$host" >"$LOGDIR/$host.out" 2>"$LOGDIR/$host.err" <<'EOF'
+set -euo pipefail
+HOST="$1"
+
+REPO_DIR="/home/ec2-user/Kairos-ADKG"
+
+sudo chown -R ec2-user:ec2-user "$REPO_DIR" || true
+sudo chmod -R u+rwX "$REPO_DIR" || true
+
+if docker ps -a --format '{{.Names}}' | grep -qx adkg-job; then
+  docker rm -f adkg-job >/dev/null 2>&1 || true
+  echo "[$HOST] removed container: adkg-job"
+else
+  echo "[$HOST] no container named adkg-job"
+fi
+EOF
+    then
+      echo 0 >"$TMPDIR/$host.status"
+    else
+      echo 1 >"$TMPDIR/$host.status"
+    fi
+  ) &
+
+  pids="$pids $!"
+done
+
+# 等待全部完成
+fail=0
+for pid in $pids; do
+  wait "$pid" || fail=1
+done
+
+# 汇总
+ok_hosts=""
+bad_hosts=""
+i=0
+while [ $i -le $((N-1)) ]; do
+  host="${pubIPsVar[i]}"
+  i=$((i+1))
+  [ -f "$TMPDIR/$host.status" ] || continue
+  if [ "$(cat "$TMPDIR/$host.status")" = "0" ]; then
+    ok_hosts="$ok_hosts $host"
+  else
+    bad_hosts="$bad_hosts $host"
+    fail=1
+  fi
+done
+
+echo "Summary:"
+echo "  Total:    $total"
+echo "  Success:  $(set -- $ok_hosts; echo $#)"
+echo "  Failed:   $(set -- $bad_hosts; echo $#)"
+
+if [ -n "$bad_hosts" ]; then
+  echo "Failed hosts:${bad_hosts}"
+  echo "Logs are under: $LOGDIR"
+  echo "Example to see a failure: tail -n +1 $LOGDIR/*.err | sed -n '1,200p'"
+fi
+
+exit "$fail"

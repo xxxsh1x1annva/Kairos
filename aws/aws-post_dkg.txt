@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# 从多台远程主机抓取日志的前若干行到本地
+set -euo pipefail
+
+
+# the number of AWS servers to remove
+N=64
+
+# the number of nodes on each server
+node=1
+
+# public IPs --- This is the public IPs of AWS servers
+pubIPsVar=(
+)
+
+PEM=""
+
+# ========= 参数 =========
+# 参数：<num_nodes> <batch_size> <acss_type> <fault_flag> [node_group] [lines]
+# 例：  4 4 GoSSamer-ACSS 0
+if [ $# -lt 4 ]; then
+  echo "usage: $0 <num_nodes> <batch_size> <acss_type> <fault_flag> [node_group] [lines]"
+  echo "example: $0 4 4 GoSSamer-ACSS 0"
+  exit 1
+fi
+
+NUM_NODES="$1"
+BATCH_SIZE="$2"
+ACSS_TYPE="$3"
+FAULT_FLAG="$4"
+# 可选第6参：想换行数就传；不传默认40
+LINES="${6:-120}"
+
+LOG_DIR_NAME="${ACSS_TYPE}-${NUM_NODES}-${BATCH_SIZE}-${FAULT_FLAG}"
+
+LOCAL_OUT_DIR="./collected-logs/${LOG_DIR_NAME}"
+mkdir -p "$LOCAL_OUT_DIR"
+
+for ((i=0; i<=N-1; i++)); do
+  host="${pubIPsVar[$i]}"
+  lfile="${LOCAL_OUT_DIR}/node-${i}.log"
+  errf="${lfile}.err"
+  rpath="/home/ec2-user/Kairos-ADKG/logs/${LOG_DIR_NAME}/node-${i}.log"
+
+  echo ">>> $host: fetching first ${LINES} lines of ${rpath}"
+
+  try_ok=false
+  # 1) 直接 head（如果权限本就够）
+  if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=8 -i "$PEM" ec2-user@"$host" \
+      "head -n ${LINES} '$rpath'" > "$lfile" 2> "$errf"; then
+    try_ok=true
+  else
+    # 2) sudo -n（免密 sudo 且不要求 TTY 的主机）
+    if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=8 -i "$PEM" ec2-user@"$host" \
+        "sudo -n head -n ${LINES} '$rpath'" > "$lfile" 2>> "$errf"; then
+      try_ok=true
+    else
+      # 3) 分配 TTY 再 sudo（某些系统要求 TTY）
+      if ssh -tt -o StrictHostKeyChecking=no -o ConnectTimeout=8 -i "$PEM" ec2-user@"$host" \
+          "sudo head -n ${LINES} '$rpath'" > "$lfile" 2>> "$errf"; then
+        try_ok=true
+      fi
+    fi
+  fi
+
+  if $try_ok; then
+    echo "saved first $LINES lines to $lfile"
+    rm -f "$errf" 2>/dev/null || true
+  else
+    rm -f "$lfile" 2>/dev/null || true
+    echo "WARN: failed to fetch first $LINES lines from $rpath on $host (file may not exist or no permission)"
+    echo "stderr (first lines):"
+    sed -n '1,10p' "$errf" 2>/dev/null || true
+  fi
+done
+
+echo "All done. Local dir: $LOCAL_OUT_DIR"

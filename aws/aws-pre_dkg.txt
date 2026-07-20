@@ -1,0 +1,49 @@
+#!/bin/bash
+
+# the number of AWS servers to remove
+N=4
+
+# the number of nodes on each server
+node=1
+
+# public IPs --- This is the public IPs of AWS servers
+pubIPsVar=(
+)
+
+
+
+KEY=""
+LOCAL_DIR=""
+REMOTE_BASE="/home/ec2-user/Kairos-ADKG/conf"
+
+# 上传配置文件到所有AWS服务器
+i=0
+while [ $i -le $(( N-1 )) ]; do
+  (
+    echo "[➤] 开始上传到服务器 ${pubIPsVar[i]}"
+
+    # 确保远端目录存在，并删除目标子目录
+    ssh -o "StrictHostKeyChecking=no" -i "$KEY" ec2-user@"${pubIPsVar[i]}" '
+      set -e
+      base="'"$REMOTE_BASE"'"
+      mkdir -p "$base"
+      target="$base/hadkg_'"${N}"'"
+      if [ -d "$target" ]; then
+        rm -rf "$target" && echo "Deleted $target"
+      else
+        echo "Skip: not found $target"
+      fi
+    '
+
+    # 递归上传目录到远端
+    scp -q -r -o "StrictHostKeyChecking=no" -i "$KEY" \
+      "$LOCAL_DIR" \
+      ec2-user@"${pubIPsVar[i]}":"$REMOTE_BASE/"
+
+    echo "[✓] 完成服务器 ${pubIPsVar[i]}"
+  ) &
+  i=$(( i+1 ))
+done
+
+wait
+echo "所有文件同步完成"

@@ -1,0 +1,5 @@
+DEBUG    GoSSamer.distribute.smd_ss24:smd_ss24.py:96 init distribute as node0 with dealer 0
+DEBUG    GoSSamer.distribute.smd_ss24:smd_ss24.py:113 [%d] Calculating distribute message. Id: %s, Dealer Id: %d
+DEBUG    GoSSamer.distribute.smd_ss24:smd_ss24.py:96 init distribute as node1 with dealer 0
+DEBUG    GoSSamer.distribute.smd_ss24:smd_ss24.py:96 init distribute as node2 with dealer 0
+DEBUG    GoSSamer.distribute.smd_ss24:smd_ss24.py:96 init distribute as node3 with dealer 0
